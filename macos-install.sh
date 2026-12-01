@@ -45,6 +45,25 @@ function ok(){
     echo "OK"
 }
 
+# Install a single oni-managed file, backing up the existing one only if it differs
+function install_file(){
+    local src=$1 dest=$2
+    mkdir -p "$(dirname "$dest")" || return 1
+    if [[ -e $dest ]] && ! cmp -s "$src" "$dest"; then
+        mv -f "$dest" "${dest}.${now}.bak" || return 1
+    fi
+    cp -f "$src" "$dest"
+}
+
+# Install oni-managed files from src into dest, leaving all other files in dest untouched
+function install_files(){
+    local src=$1 dest=$2 file
+    while IFS= read -r file; do
+        file=${file#./}
+        install_file "$src/$file" "$dest/$file" || return 1
+    done < <(cd "$src" && find . -type f)
+}
+
 # brew package installer
 function brewster(){
     package=$1
@@ -241,8 +260,6 @@ function configure_oni(){
     mkdir -p $TMP_DIR
     echo -en "Configuring oni: "
 
-    # Backup existing configurations
-    [[ -d $CONFIG_DIR ]] && null cp -rf $CONFIG_DIR ${CONFIG_DIR}.${now}.bak
     mkdir -p $CONFIG_DIR
 
     # Download configurations
@@ -253,39 +270,37 @@ function configure_oni(){
         cp -r $SOURCE_DIR $CODE_DIR/oni
     fi
 
+    # Only oni-managed files are installed; existing files that differ are backed up
+    # as <file>.<timestamp>.bak and all other files are left untouched
+
     # Configure oni-nvim
-    nvim_site_dir="${HOME}/.local/share/nvim/site"
-    [[ -d $nvim_site_dir ]] && mv -f $nvim_site_dir ${nvim_site_dir}.${now}.bak
-    [[ -d $CONFIG_DIR/nvim ]] && rm -rf $CONFIG_DIR/nvim
-    cp -r $SOURCE_DIR/nvim $CONFIG_DIR/nvim || return 1
+    install_files $SOURCE_DIR/nvim $CONFIG_DIR/nvim || return 1
 
     # Configure tmux
-    [[ -d $CONFIG_DIR/tmux ]] && rm -rf $CONFIG_DIR/tmux
-    mkdir -p $CONFIG_DIR/tmux
-    cp $SOURCE_DIR/tmux/tmux.conf $CONFIG_DIR/tmux/tmux.conf
-    null git clone https://github.com/tmux-plugins/tpm $CONFIG_DIR/tmux/plugins/tpm
+    install_file $SOURCE_DIR/tmux/tmux.conf $CONFIG_DIR/tmux/tmux.conf || return 1
+    [[ -d $CONFIG_DIR/tmux/plugins/tpm ]] \
+        || null git clone https://github.com/tmux-plugins/tpm $CONFIG_DIR/tmux/plugins/tpm
     null $CONFIG_DIR/tmux/plugins/tpm/bin/install_plugins
 
     # Configure wezterm
-    [[ -d $CONFIG_DIR/wezterm ]] && rm -rf $CONFIG_DIR/wezterm
-    mkdir -p $CONFIG_DIR/wezterm
-    cp -f $SOURCE_DIR/wezterm/* $CONFIG_DIR/wezterm/
+    install_files $SOURCE_DIR/wezterm $CONFIG_DIR/wezterm || return 1
 
     # Configure starship
-    [[ -d $CONFIG_DIR/starship ]] && rm -rf $CONFIG_DIR/starship
-    mkdir -p $CONFIG_DIR/starship
-    cp -f $SOURCE_DIR/starship/* $CONFIG_DIR/starship/
-    cp $SOURCE_DIR/starship/starship.macos $CONFIG_DIR/starship.toml
+    install_files $SOURCE_DIR/starship $CONFIG_DIR/starship || return 1
+    install_file $SOURCE_DIR/starship/starship.macos $CONFIG_DIR/starship.toml || return 1
 
     # Configure bash
-    [[ -f ~/.bash_profile ]] && mv -f ~/.bash_profile ~/.bash_profile.${now}.bak
-    cp -f $SOURCE_DIR/bash/.bash_profile ${HOME}/.bash_profile
+    install_file $SOURCE_DIR/bash/.bash_profile ${HOME}/.bash_profile || return 1
 
     # Configure zsh
-    null sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
+    [[ -d ~/.oh-my-zsh ]] \
+        || null sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" --unattended --keep-zshrc
     null git clone https://github.com/zsh-users/zsh-autosuggestions ${ZSH_CUSTOM:-~/.oh-my-zsh/custom}/plugins/zsh-autosuggestions
-    [[ -f ~/.zshrc ]] && mv -f ~/.zshrc ~/.zshrc.${now}.bak
-    cp -f $SOURCE_DIR/zsh/.zshrc ${HOME}/.zshrc
+    if [[ -f ${HOME}/.zshrc.append ]]; then
+        echo -e "\n# ~/.zshrc.append" >> $SOURCE_DIR/zsh/.zshrc
+        cat ${HOME}/.zshrc.append >> $SOURCE_DIR/zsh/.zshrc
+    fi
+    install_file $SOURCE_DIR/zsh/.zshrc ${HOME}/.zshrc || return 1
 
     return 0
 }
